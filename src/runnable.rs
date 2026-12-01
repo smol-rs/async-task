@@ -467,11 +467,18 @@ impl<M> Builder<M> {
             type Output = F::Output;
 
             fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-                assert!(
-                    self.id == thread_id(),
-                    "local task polled by a thread that didn't spawn it"
-                );
-                unsafe { self.map_unchecked_mut(|c| &mut *c.inner).poll(cx) }
+                let inner = unsafe {
+                    self.map_unchecked_mut(|this| {
+                        // Check thread ID inside map_unchecked_mut because `self.id` through
+                        // `Pin::deref` borrow the whole future.
+                        assert!(
+                            this.id == thread_id(),
+                            "local task polled by a thread that didn't spawn it"
+                        );
+                        &mut *this.inner
+                    })
+                };
+                inner.poll(cx)
             }
         }
 
