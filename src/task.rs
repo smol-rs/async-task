@@ -85,9 +85,9 @@ impl<T, M> Task<T, M> {
     /// .detach();
     /// ```
     pub fn detach(self) {
-        let this = self;
-        let _out = set_detached::<T>(this.ptr.as_ptr());
-        mem::forget(this);
+        let ptr = self.ptr.as_ptr();
+        mem::forget(self);
+        set_detached::<T>(ptr);
     }
 
     /// Cancels the task and waits for it to stop running.
