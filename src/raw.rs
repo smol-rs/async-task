@@ -402,8 +402,10 @@ where
                                 schedule::<S, M>(ptr, ScheduleInfo::new(true));
                                 return true;
                             } else {
-                                // Drop the task reference.
-                                drop_ref(ptr);
+                                // If this is the last reference to a detached task, we need to
+                                // schedule one more time so that its future gets dropped by the
+                                // executor.
+                                drop_waker(ptr);
                             }
                             break;
                         }
