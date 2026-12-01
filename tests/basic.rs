@@ -301,6 +301,25 @@ fn waker() {
 }
 
 #[test]
+fn local_task_borrows_across_yield() {
+    let (sender, receiver) = flume::unbounded();
+    let (runnable, task) = async_task::spawn_local(
+        async {
+            let mut value = 1;
+            let borrowed = &mut value;
+            future::yield_now().await;
+            *borrowed += 1;
+            value
+        },
+        move |runnable| sender.send(runnable).unwrap(),
+    );
+
+    assert!(runnable.run());
+    assert!(!receiver.try_recv().unwrap().run());
+    assert_eq!(future::block_on(task), 2);
+}
+
+#[test]
 fn waker_identity_is_preserved_across_polls() {
     let (sender, receiver) = flume::unbounded();
     let schedule = move |runnable| sender.send(runnable).expect("schedule task");
