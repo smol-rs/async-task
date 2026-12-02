@@ -6,10 +6,10 @@ use core::ptr::NonNull;
 use core::sync::atomic::Ordering;
 use core::task::Waker;
 
-use alloc::boxed::Box;
-
 use crate::header::Header;
-use crate::raw::RawTask;
+use crate::header::HeaderWithMetadata;
+use crate::raw::drop_ref;
+use crate::raw::{allocate_task, RawTask};
 use crate::state::*;
 use crate::Task;
 
@@ -171,8 +171,8 @@ where
 impl Builder<()> {
     /// Creates a new task builder.
     ///
-    /// By default, this task builder has no metadata. Use the [`metadata`] method to
-    /// set the metadata.
+    /// By default, this task builder has no metadata. Use the [`metadata`](Builder::metadata)
+    /// method to set the metadata.
     ///
     /// # Examples
     ///
@@ -195,6 +195,10 @@ impl Builder<()> {
     /// you may want to associate a name with a task, or a priority for a priority queue. This
     /// method allows the user to attach arbitrary metadata to a task that is available through
     /// the [`Runnable`] or the [`Task`].
+    ///
+    /// The safe spawn methods require `M: Send + Sync + 'static` even for a local future because
+    /// the waker can drop the metadata on another thread and can keep the metadata alive after
+    /// both handles have been dropped.
     ///
     /// # Examples
     ///
@@ -277,6 +281,23 @@ impl Builder<()> {
     }
 }
 
+// Use a macro to brute force inlining to minimize stack copies of potentially
+// large futures.
+macro_rules! spawn_unchecked {
+    ($f:tt, $s:tt, $m:tt, $builder:ident, $schedule:ident, $raw:ident => $future:block) => {{
+        let ptr = allocate_task!($f, $s, $m, $builder, $schedule, $raw => $future);
+
+        #[allow(unused_unsafe)]
+        // SAFETY: The task was just allocated above.
+        let runnable = unsafe { Runnable::from_raw(ptr) };
+        let task = Task {
+            ptr,
+            _marker: PhantomData,
+        };
+        (runnable, task)
+    }};
+}
+
 impl<M> Builder<M> {
     /// Propagates panics that occur in the task.
     ///
@@ -325,7 +346,9 @@ impl<M> Builder<M> {
             propagate_panic,
         }
     }
+}
 
+impl<M: Send + Sync + 'static> Builder<M> {
     /// Creates a new task.
     ///
     /// The returned [`Runnable`] is used to poll the `future`, and the [`Task`] is used to await its
@@ -366,7 +389,9 @@ impl<M> Builder<M> {
         Fut::Output: Send + 'static,
         S: Schedule<M> + Send + Sync + 'static,
     {
-        unsafe { self.spawn_unchecked(future, schedule) }
+        unsafe {
+            spawn_unchecked!(Fut, S, M, self, schedule, raw => { future(&(*raw.header).metadata) })
+        }
     }
 
     /// Creates a new thread-local task.
@@ -448,11 +473,18 @@ impl<M> Builder<M> {
             type Output = F::Output;
 
             fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-                assert!(
-                    self.id == thread_id(),
-                    "local task polled by a thread that didn't spawn it"
-                );
-                unsafe { self.map_unchecked_mut(|c| &mut *c.inner).poll(cx) }
+                let inner = unsafe {
+                    self.map_unchecked_mut(|this| {
+                        // Check thread ID inside map_unchecked_mut because `self.id` through
+                        // `Pin::deref` borrow the whole future.
+                        assert!(
+                            this.id == thread_id(),
+                            "local task polled by a thread that didn't spawn it"
+                        );
+                        &mut *this.inner
+                    })
+                };
+                inner.poll(cx)
             }
         }
 
@@ -468,11 +500,13 @@ impl<M> Builder<M> {
 
         unsafe { self.spawn_unchecked(future, schedule) }
     }
+}
 
+impl<M> Builder<M> {
     /// Creates a new task without [`Send`], [`Sync`], and `'static` bounds.
     ///
     /// This function is same as [`spawn()`], except it does not require [`Send`], [`Sync`], and
-    /// `'static` on `future` and `schedule`.
+    /// `'static` on `future`, `schedule`, or the metadata.
     ///
     /// # Safety
     ///
@@ -483,6 +517,11 @@ impl<M> Builder<M> {
     ///   must be used and dropped on the original thread.
     /// - If `schedule` is not `'static`, borrowed variables must outlive all instances of the
     ///   [`Runnable`]'s [`Waker`].
+    /// - If `M` is not [`Send`], it must be dropped on the original thread.
+    /// - If `M` is not [`Sync`], it must not be shared across threads.
+    /// - If `M` is not `'static`, borrowed variables must outlive the [`Task`], its [`Runnable`],
+    ///   and all instances of its [`Waker`]s.
+    ///   References into the metadata passed to `future` must not outlive the task allocation.
     ///
     /// # Examples
     ///
@@ -512,24 +551,7 @@ impl<M> Builder<M> {
         S: Schedule<M>,
         M: 'a,
     {
-        // Allocate large futures on the heap.
-        let ptr = if mem::size_of::<Fut>() >= 2048 {
-            let future = |meta| {
-                let future = future(meta);
-                Box::pin(future)
-            };
-
-            RawTask::<_, Fut::Output, S, M>::allocate(future, schedule, self)
-        } else {
-            RawTask::<Fut, Fut::Output, S, M>::allocate(future, schedule, self)
-        };
-
-        let runnable = Runnable::from_raw(ptr);
-        let task = Task {
-            ptr,
-            _marker: PhantomData,
-        };
-        (runnable, task)
+        spawn_unchecked!(Fut, S, M, self, schedule, raw => { future(&(*raw.header).metadata) })
     }
 }
 
@@ -570,7 +592,8 @@ where
     F::Output: Send + 'static,
     S: Schedule + Send + Sync + 'static,
 {
-    unsafe { spawn_unchecked(future, schedule) }
+    let builder = Builder::new();
+    unsafe { spawn_unchecked!(F, S, (), builder, schedule, raw => { future }) }
 }
 
 /// Creates a new thread-local task.
@@ -650,7 +673,8 @@ where
     F: Future,
     S: Schedule,
 {
-    Builder::new().spawn_unchecked(move |()| future, schedule)
+    let builder = Builder::new();
+    spawn_unchecked!(F, S, (), builder, schedule, raw => { future })
 }
 
 /// A handle to a runnable task.
@@ -713,7 +737,33 @@ impl<M> Runnable<M> {
     /// Tasks can be created with a metadata object associated with them; by default, this
     /// is a `()` value. See the [`Builder::metadata()`] method for more information.
     pub fn metadata(&self) -> &M {
-        &self.header().metadata
+        &self.header_with_metadata().metadata
+    }
+
+    /// Returns `true` if the [`Task`] handle has been dropped or cancelled.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// // A function that schedules the task when it gets woken up.
+    /// let (s, r) = flume::unbounded();
+    /// let schedule = move |runnable| s.send(runnable).unwrap();
+    ///
+    /// // Create a task with a simple future and the schedule function.
+    /// let (runnable, task) = async_task::spawn(async { 1 + 2 }, schedule);
+    ///
+    /// // The task is not cancelled initially.
+    /// assert!(!runnable.is_cancelled());
+    ///
+    /// // Drop the `Task` handle to cancel the task.
+    /// drop(task);
+    ///
+    /// // The task is now cancelled.
+    /// assert!(runnable.is_cancelled());
+    /// # runnable.run();
+    /// ```
+    pub fn is_cancelled(&self) -> bool {
+        self.header().state.load(Ordering::Acquire) & CLOSED != 0
     }
 
     /// Schedules the task.
@@ -734,10 +784,13 @@ impl<M> Runnable<M> {
     /// assert_eq!(r.len(), 0);
     /// runnable.schedule();
     /// assert_eq!(r.len(), 1);
+    /// # let handle = std::thread::spawn(move || { for runnable in r { runnable.run(); }});
+    /// # smol::future::block_on(task);
+    /// # handle.join().unwrap();
     /// ```
     pub fn schedule(self) {
         let ptr = self.ptr.as_ptr();
-        let header = ptr as *const Header<M>;
+        let header = ptr as *const Header;
         mem::forget(self);
 
         unsafe {
@@ -775,7 +828,7 @@ impl<M> Runnable<M> {
     /// ```
     pub fn run(self) -> bool {
         let ptr = self.ptr.as_ptr();
-        let header = ptr as *const Header<M>;
+        let header = ptr as *const Header;
         mem::forget(self);
 
         unsafe { ((*header).vtable.run)(ptr) }
@@ -803,19 +856,23 @@ impl<M> Runnable<M> {
     /// assert_eq!(r.len(), 0);
     /// waker.wake();
     /// assert_eq!(r.len(), 1);
+    /// # let handle = std::thread::spawn(move || { for runnable in r { runnable.run(); }});
+    /// # smol::future::block_on(task.cancel()); // cancel because the future is future::pending
+    /// # handle.join().unwrap();
     /// ```
     pub fn waker(&self) -> Waker {
-        let ptr = self.ptr.as_ptr();
-        let header = ptr as *const Header<M>;
-
         unsafe {
-            let raw_waker = ((*header).vtable.clone_waker)(ptr);
+            let raw_waker = Header::clone_waker(self.ptr.as_ptr());
             Waker::from_raw(raw_waker)
         }
     }
 
-    fn header(&self) -> &Header<M> {
-        unsafe { &*(self.ptr.as_ptr() as *const Header<M>) }
+    fn header(&self) -> &Header {
+        unsafe { &*(self.ptr.as_ptr() as *const Header) }
+    }
+
+    fn header_with_metadata(&self) -> &HeaderWithMetadata<M> {
+        unsafe { &*(self.ptr.as_ptr() as *const HeaderWithMetadata<M>) }
     }
 
     /// Converts this task into a raw pointer.
@@ -829,7 +886,7 @@ impl<M> Runnable<M> {
     ///
     /// ```rust
     /// use async_task::{Runnable, spawn};
-
+    ///
     /// let (runnable, task) = spawn(async {}, |_| {});
     /// let runnable_pointer = runnable.into_raw();
     ///
@@ -866,7 +923,7 @@ impl<M> Runnable<M> {
     ///
     /// ```rust
     /// use async_task::{Runnable, spawn};
-
+    ///
     /// let (runnable, task) = spawn(async {}, |_| {});
     /// let runnable_pointer = runnable.into_raw();
     ///
@@ -880,7 +937,7 @@ impl<M> Runnable<M> {
     /// }
     /// // The memory was freed when `x` went out of scope above, so `runnable_pointer` is now dangling!
     /// ```
-
+    ///
     /// [into_raw]: #method.into_raw
     pub unsafe fn from_raw(ptr: NonNull<()>) -> Self {
         Self {
@@ -917,7 +974,7 @@ impl<M> Drop for Runnable<M> {
             }
 
             // Drop the future.
-            (header.vtable.drop_future)(ptr);
+            (header.vtable.drop_future)(ptr, header.vtable.layout_info);
 
             // Mark the task as unscheduled.
             let state = header.state.fetch_and(!SCHEDULED, Ordering::AcqRel);
@@ -928,7 +985,7 @@ impl<M> Drop for Runnable<M> {
             }
 
             // Drop the task reference.
-            (header.vtable.drop_ref)(ptr);
+            drop_ref(ptr);
         }
     }
 }
@@ -936,7 +993,7 @@ impl<M> Drop for Runnable<M> {
 impl<M: fmt::Debug> fmt::Debug for Runnable<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let ptr = self.ptr.as_ptr();
-        let header = ptr as *const Header<M>;
+        let header = ptr as *const HeaderWithMetadata<M>;
 
         f.debug_struct("Runnable")
             .field("header", unsafe { &(*header) })

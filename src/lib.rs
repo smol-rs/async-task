@@ -20,7 +20,7 @@
 //! ```
 //!
 //! A task is created using either [`spawn()`], [`spawn_local()`], or [`spawn_unchecked()`] which
-//! return a [`Runnable`] and a [`Task`]:
+//! returns a [`Runnable`] and a [`Task`]:
 //!
 //! ```
 //! # let (sender, receiver) = flume::unbounded();
@@ -36,6 +36,9 @@
 //!
 //! // Push the task into the queue by invoking its schedule function.
 //! runnable.schedule();
+//! # let handle = std::thread::spawn(move || { for runnable in receiver { runnable.run(); }});
+//! # smol::future::block_on(task);
+//! # handle.join().unwrap();
 //! ```
 //!
 //! The [`Runnable`] is used to poll the task's future, and the [`Task`] is used to await its
@@ -70,7 +73,7 @@
 #![no_std]
 #![warn(missing_docs, missing_debug_implementations, rust_2018_idioms)]
 #![doc(test(attr(deny(rust_2018_idioms, warnings))))]
-#![doc(test(attr(allow(unused_extern_crates, unused_variables))))]
+#![doc(test(attr(allow(unused_variables))))]
 #![doc(
     html_favicon_url = "https://raw.githubusercontent.com/smol-rs/smol/master/assets/images/logo_fullsize_transparent.png"
 )]

@@ -17,19 +17,19 @@ pub(crate) fn abort() -> ! {
     panic!("aborting the process");
 }
 
+pub(crate) struct Bomb;
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        abort();
+    }
+}
+
 /// Calls a function and aborts if it panics.
 ///
 /// This is useful in unsafe code where we can't recover from panics.
 #[inline]
 pub(crate) fn abort_on_panic<T>(f: impl FnOnce() -> T) -> T {
-    struct Bomb;
-
-    impl Drop for Bomb {
-        fn drop(&mut self) {
-            abort();
-        }
-    }
-
     let bomb = Bomb;
     let t = f();
     mem::forget(bomb);
@@ -110,7 +110,7 @@ impl Layout {
     /// This function was adapted from the `Layout::padding_needed_for()`:
     /// https://doc.rust-lang.org/nightly/std/alloc/struct.Layout.html#method.padding_needed_for
     #[inline]
-    pub(crate) const fn padding_needed_for(self, align: usize) -> usize {
+    const fn padding_needed_for(self, align: usize) -> usize {
         let len = self.size();
         let len_rounded_up = len.wrapping_add(align).wrapping_sub(1) & !align.wrapping_sub(1);
         len_rounded_up.wrapping_sub(len)
