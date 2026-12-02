@@ -171,8 +171,8 @@ where
 impl Builder<()> {
     /// Creates a new task builder.
     ///
-    /// By default, this task builder has no metadata. Use the [`metadata`] method to
-    /// set the metadata.
+    /// By default, this task builder has no metadata. Use the [`metadata`](Builder::metadata)
+    /// method to set the metadata.
     ///
     /// # Examples
     ///
