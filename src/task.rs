@@ -201,7 +201,7 @@ impl<T, M> Task<T, M> {
     /// Get the metadata associated with this task.
     ///
     /// Tasks can be created with a metadata object associated with them; by default, this
-    /// is a `()` value. See the [`Builder::metadata()`] method for more information.
+    /// is a `()` value. See the [`Builder::metadata()`](crate::Builder::metadata) method for more information.
     pub fn metadata(&self) -> &M {
         let ptr = self.ptr.as_ptr();
         let header = ptr as *const HeaderWithMetadata<M>;
