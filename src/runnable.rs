@@ -196,6 +196,10 @@ impl Builder<()> {
     /// method allows the user to attach arbitrary metadata to a task that is available through
     /// the [`Runnable`] or the [`Task`].
     ///
+    /// The safe spawn methods require `M: Send + Sync + 'static` even for a local future because
+    /// the waker can drop the metadata on another thread and can keep the metadata alive after
+    /// both handles have been dropped.
+    ///
     /// # Examples
     ///
     /// This example creates an executor that associates a "priority" number with each task, and
@@ -342,7 +346,9 @@ impl<M> Builder<M> {
             propagate_panic,
         }
     }
+}
 
+impl<M: Send + Sync + 'static> Builder<M> {
     /// Creates a new task.
     ///
     /// The returned [`Runnable`] is used to poll the `future`, and the [`Task`] is used to await its
@@ -494,11 +500,13 @@ impl<M> Builder<M> {
 
         unsafe { self.spawn_unchecked(future, schedule) }
     }
+}
 
+impl<M> Builder<M> {
     /// Creates a new task without [`Send`], [`Sync`], and `'static` bounds.
     ///
     /// This function is same as [`spawn()`], except it does not require [`Send`], [`Sync`], and
-    /// `'static` on `future` and `schedule`.
+    /// `'static` on `future`, `schedule`, or the metadata.
     ///
     /// # Safety
     ///
@@ -509,6 +517,11 @@ impl<M> Builder<M> {
     ///   must be used and dropped on the original thread.
     /// - If `schedule` is not `'static`, borrowed variables must outlive all instances of the
     ///   [`Runnable`]'s [`Waker`].
+    /// - If `M` is not [`Send`], it must be dropped on the original thread.
+    /// - If `M` is not [`Sync`], it must not be shared across threads.
+    /// - If `M` is not `'static`, borrowed variables must outlive the [`Task`], its [`Runnable`],
+    ///   and all instances of its [`Waker`]s.
+    ///   References into the metadata passed to `future` must not outlive the task allocation.
     ///
     /// # Examples
     ///
