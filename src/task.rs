@@ -227,6 +227,13 @@ fn set_detached<T>(ptr: *const ()) -> Option<Result<T, Panic>> {
             Ordering::AcqRel,
             Ordering::Acquire,
         ) {
+            // Take the awaiter before modifying the state and drop it after detaching complete.
+            let _awaiter = if state & AWAITER != 0 {
+                (*header).take(None)
+            } else {
+                None
+            };
+
             loop {
                 // If the task has been completed but not yet closed, that means its output
                 // must be dropped.

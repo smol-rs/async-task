@@ -2,7 +2,7 @@ use std::future::Future;
 use std::marker::PhantomPinned;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 #[derive(Default)]
@@ -13,7 +13,6 @@ struct Counts {
 
 struct Pending {
     counts: Arc<Counts>,
-    barrier: Option<Arc<Barrier>>,
     _pin: PhantomPinned,
 }
 
@@ -21,7 +20,6 @@ impl Pending {
     fn new(counts: &Arc<Counts>) -> Self {
         Self {
             counts: counts.clone(),
-            barrier: None,
             _pin: PhantomPinned,
         }
     }
@@ -32,10 +30,6 @@ impl Future for Pending {
 
     fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
         self.counts.polls.fetch_add(1, Ordering::SeqCst);
-        if let Some(barrier) = &self.barrier {
-            barrier.wait();
-            barrier.wait();
-        }
         Poll::Pending
     }
 }
@@ -48,29 +42,38 @@ impl Drop for Pending {
 
 #[test]
 fn detached_pending_queues_cleanup() {
-    for run_cleanup in [false, true] {
-        let counts = Arc::new(Counts::default());
-        let (sender, receiver) = flume::unbounded();
-        let (runnable, task) = async_task::spawn(Pending::new(&counts), move |runnable| {
-            sender.send(runnable).unwrap();
-        });
+    for poll_before_detatch in [false, true] {
+        for run_cleanup in [false, true] {
+            let counts = Arc::new(Counts::default());
+            let (sender, receiver) = flume::unbounded();
+            let (runnable, mut task) = async_task::spawn(Pending::new(&counts), move |runnable| {
+                sender.send(runnable).unwrap();
+            });
 
-        task.detach();
-        assert!(!runnable.run());
-        assert_eq!(counts.polls.load(Ordering::SeqCst), 1);
-        assert_eq!(counts.drops.load(Ordering::SeqCst), 0);
-        assert_eq!(receiver.len(), 1);
-
-        let runnable = receiver.try_recv().unwrap();
-        assert!(runnable.is_cancelled());
-        if run_cleanup {
+            if poll_before_detatch {
+                let waker = runnable.waker();
+                assert!(Pin::new(&mut task)
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending());
+                drop(waker);
+            }
+            task.detach();
             assert!(!runnable.run());
-        } else {
-            drop(runnable);
+            assert_eq!(counts.polls.load(Ordering::SeqCst), 1);
+            assert_eq!(counts.drops.load(Ordering::SeqCst), 0);
+            assert_eq!(receiver.len(), 1);
+
+            let runnable = receiver.try_recv().unwrap();
+            assert!(runnable.is_cancelled());
+            if run_cleanup {
+                assert!(!runnable.run());
+            } else {
+                drop(runnable);
+            }
+            assert_eq!(counts.polls.load(Ordering::SeqCst), 1);
+            assert_eq!(counts.drops.load(Ordering::SeqCst), 1);
+            assert!(receiver.is_empty());
         }
-        assert_eq!(counts.polls.load(Ordering::SeqCst), 1);
-        assert_eq!(counts.drops.load(Ordering::SeqCst), 1);
-        assert!(receiver.is_empty());
     }
 }
 
