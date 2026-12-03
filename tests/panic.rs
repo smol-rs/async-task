@@ -1,7 +1,8 @@
 use std::future::Future;
 use std::panic::catch_unwind;
-use std::pin::Pin;
+use std::pin::{pin, Pin};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
 use std::task::{Context, Poll};
 use std::thread;
 use std::time::Duration;
@@ -9,6 +10,7 @@ use std::time::Duration;
 use async_task::Runnable;
 use easy_parallel::Parallel;
 use smol::future;
+use waker_fn::waker_fn;
 
 // Creates a future with event counters.
 //
@@ -231,4 +233,61 @@ fn detach_during_run() {
             assert_eq!(DROP_S.load(Ordering::SeqCst), 0);
         })
         .run();
+}
+
+#[test]
+fn cancel_waits_for_panicking_future_to_drop() {
+    struct Panics(Arc<Barrier>);
+
+    impl Future for Panics {
+        type Output = ();
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+            self.0.wait(); // (1)
+            self.0.wait(); // (2)
+            panic!("poll panicked");
+        }
+    }
+
+    impl Drop for Panics {
+        fn drop(&mut self) {
+            self.0.wait(); // (3)
+            self.0.wait(); // (4) Wait for the cancellation has been polled.
+        }
+    }
+
+    for cancel_first in [false, true] {
+        let step = Arc::new(Barrier::new(2));
+        let (runnable, mut task) = async_task::spawn(Panics(step.clone()), |_| {});
+        let worker = thread::spawn(move || runnable.run());
+        step.wait(); // (1) Wait for Panics::poll.
+
+        let enter_drop = {
+            let step = step.clone();
+            move || {
+                step.wait(); // (2) Trigger a panic in Panics::poll.
+                step.wait(); // (3) Wait for Panics::drop.
+            }
+        };
+        if cancel_first {
+            // Closing the task wakes its old awaiter before cancel registers its own.
+            let old = waker_fn(enter_drop);
+            assert!(Pin::new(&mut task)
+                .poll(&mut Context::from_waker(&old))
+                .is_pending());
+        } else {
+            enter_drop();
+        }
+
+        let (wake, woken) = flume::unbounded();
+        let waker = waker_fn(move || wake.send(()).unwrap());
+        let mut cx = Context::from_waker(&waker);
+        let mut cancel = pin!(task.cancel());
+        let during_drop = cancel.as_mut().poll(&mut cx);
+        step.wait(); // (4)
+        assert!(worker.join().is_err());
+
+        assert_eq!(during_drop, Poll::Pending);
+        assert!(woken.try_recv().is_ok());
+        assert_eq!(cancel.as_mut().poll(&mut cx), Poll::Ready(None));
+    }
 }

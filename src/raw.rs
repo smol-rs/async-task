@@ -435,65 +435,30 @@ where
 
         unsafe {
             let header = &*header;
-            let mut state = header.state.load(Ordering::Acquire);
+            // Mark the task as closed and drop the future.
+            header.state.fetch_or(CLOSED, Ordering::AcqRel);
+            drop_future::<F>(ptr, task_layout);
 
-            loop {
-                // If the task was closed while running, then unschedule it, drop its
-                // future, and drop the task reference.
-                if state & CLOSED != 0 {
-                    // The thread that closed the task didn't drop the future because it
-                    // was running so now it's our responsibility to do so.
-                    drop_future::<F>(ptr, task_layout);
+            // Mark the task as not running and not scheduled.
+            // This must be done after the future is dropped to prevent `cancel().await` from being
+            // completed while the destructor is running.
+            let state = header
+                .state
+                .fetch_and(!RUNNING & !SCHEDULED, Ordering::AcqRel);
 
-                    // Mark the task as not running and not scheduled.
-                    header
-                        .state
-                        .fetch_and(!RUNNING & !SCHEDULED, Ordering::AcqRel);
+            // Take the awaiter out.
+            // Note that an awaiter may have registered while the destructor was running.
+            let mut awaiter = None;
+            if state & AWAITER != 0 {
+                awaiter = header.take(None);
+            }
 
-                    // Take the awaiter out.
-                    let mut awaiter = None;
-                    if state & AWAITER != 0 {
-                        awaiter = header.take(None);
-                    }
+            // Drop the task reference.
+            drop_ref(ptr);
 
-                    // Drop the task reference.
-                    drop_ref(ptr);
-
-                    // Notify the awaiter that the future has been dropped.
-                    if let Some(w) = awaiter {
-                        abort_on_panic(|| w.wake());
-                    }
-                    break;
-                }
-
-                // Mark the task as not running, not scheduled, and closed.
-                match header.state.compare_exchange_weak(
-                    state,
-                    (state & !RUNNING & !SCHEDULED) | CLOSED,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                ) {
-                    Ok(state) => {
-                        // Drop the future because the task is now closed.
-                        drop_future::<F>(ptr, task_layout);
-
-                        // Take the awaiter out.
-                        let mut awaiter = None;
-                        if state & AWAITER != 0 {
-                            awaiter = header.take(None);
-                        }
-
-                        // Drop the task reference.
-                        drop_ref(ptr);
-
-                        // Notify the awaiter that the future has been dropped.
-                        if let Some(w) = awaiter {
-                            abort_on_panic(|| w.wake());
-                        }
-                        break;
-                    }
-                    Err(s) => state = s,
-                }
+            // Notify the awaiter that the future has been dropped.
+            if let Some(w) = awaiter {
+                abort_on_panic(|| w.wake());
             }
         }
     }
