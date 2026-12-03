@@ -521,7 +521,8 @@ impl<M> Builder<M> {
     /// - If `M` is not [`Sync`], it must not be shared across threads.
     /// - If `M` is not `'static`, borrowed variables must outlive the [`Task`], its [`Runnable`],
     ///   and all instances of its [`Waker`]s.
-    ///   References into the metadata passed to `future` must not outlive the task allocation.
+    /// - References into the metadata passed to `future` must not outlive the task allocation,
+    ///   even if `M: 'static`.
     ///
     /// # Examples
     ///
