@@ -11,7 +11,7 @@ use core::sync::atomic::Ordering;
 use crate::header::{DropWakerAction, Header, HeaderWithMetadata};
 use crate::runnable::{Schedule, ScheduleInfo};
 use crate::state::*;
-use crate::utils::{abort, abort_on_panic, max, Layout};
+use crate::utils::{abort, abort_on_panic, max, DropGuard, Layout};
 use crate::Runnable;
 
 #[cfg(feature = "std")]
@@ -550,8 +550,8 @@ unsafe fn wake<S: Schedule<M>, M>(ptr: *const ()) {
     // This is just an optimization. If the schedule function has captured variables, then
     // we'll do less reference counting if we wake the waker by reference and then drop it.
     if mem::size_of::<S>() > 0 {
+        let _waker = DropGuard(|| drop_waker(ptr)); // schedule may panic in wake_by_ref.
         wake_by_ref::<S, M>(ptr);
-        drop_waker(ptr);
         return;
     }
 

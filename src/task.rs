@@ -10,6 +10,7 @@ use core::task::{Context, Poll};
 use crate::header::{Header, HeaderWithMetadata};
 use crate::raw::Panic;
 use crate::state::*;
+use crate::utils::DropGuard;
 use crate::ScheduleInfo;
 
 /// A spawned task.
@@ -447,8 +448,10 @@ fn poll_task<T>(ptr: *const (), cx: &mut Context<'_>) -> Poll<Option<T>> {
 impl<T, M> Drop for Task<T, M> {
     fn drop(&mut self) {
         let ptr = self.ptr.as_ptr();
+        let _detach = DropGuard(|| {
+            set_detached::<T>(ptr);
+        }); // schedule may panic in set_canceled.
         set_canceled(ptr);
-        set_detached::<T>(ptr);
     }
 }
 

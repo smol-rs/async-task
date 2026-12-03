@@ -25,6 +25,15 @@ impl Drop for Bomb {
     }
 }
 
+// std::mem::DropGuard requires Rust 1.100.
+pub(crate) struct DropGuard<F: Fn()>(pub(crate) F);
+
+impl<F: Fn()> Drop for DropGuard<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
 /// Calls a function and aborts if it panics.
 ///
 /// This is useful in unsafe code where we can't recover from panics.
