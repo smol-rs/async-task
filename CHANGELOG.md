@@ -1,3 +1,17 @@
+# Version 4.8.0
+
+- Reduce monomorphizations. (#87)
+- Avoid boxing large futures. (#88)
+- Add `Runnable::is_cancelled`. (#106)
+- Preserve cloned waker identity. (#108)
+- Fix SB violation in local task. (#113)
+- Fix use-after-free when schedule panicked in `Task::detach`. (#114)
+- Require `M: Send + Sync + 'static` on `Builder::{spawn,spawn_local}` to fix UB. (#116)
+- Fix memory leak on detached task. (#111, #117)
+- Fix memory leak when schedule panicked in drop/wake. (#118)
+- Fix races where `task.cancel().await` could hang or return ealy when future panicked. (#119)
+- Do not return true from `is_finished` when the task returns `Pending` (#121)
+
 # Version 4.7.1
 
 - Improve the panic message for when a task is polled after completion. (#73)
