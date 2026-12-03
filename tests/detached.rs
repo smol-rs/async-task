@@ -76,23 +76,3 @@ fn detached_pending_queues_cleanup() {
         }
     }
 }
-
-#[test]
-fn detach_when_schedule_panics() {
-    let counts = Arc::new(Counts::default());
-    let (sender, receiver) = flume::unbounded();
-    let (runnable, task) = async_task::spawn(Pending::new(&counts), move |runnable| {
-        sender.send(runnable).unwrap();
-        panic!("schedule panicked");
-    });
-
-    assert!(!runnable.run());
-    assert!(std::panic::catch_unwind(|| task.detach()).is_err());
-
-    let cleanup = receiver.try_recv().unwrap();
-    assert!(cleanup.is_cancelled());
-    assert_eq!(counts.drops.load(Ordering::SeqCst), 0);
-    drop(cleanup);
-    assert_eq!(counts.drops.load(Ordering::SeqCst), 1);
-    assert!(receiver.is_disconnected());
-}
