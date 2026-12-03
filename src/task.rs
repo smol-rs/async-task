@@ -188,14 +188,14 @@ impl<T, M> Task<T, M> {
 
     /// Returns `true` if the current task is finished.
     ///
-    /// Note that in a multithreaded environment, this task can change finish immediately after calling this function.
+    /// Even if this function returns `false`, the task may finish on another thread immediately after calling it.
     pub fn is_finished(&self) -> bool {
         let ptr = self.ptr.as_ptr();
         let header = ptr as *const Header;
 
         unsafe {
             let state = (*header).state.load(Ordering::Acquire);
-            state & (CLOSED | COMPLETED) != 0
+            state & (CLOSED | COMPLETED) != 0 && state & (SCHEDULED | RUNNING) == 0
         }
     }
 
@@ -553,7 +553,7 @@ impl<T, M> FallibleTask<T, M> {
 
     /// Returns `true` if the current task is finished.
     ///
-    /// Note that in a multithreaded environment, this task can change finish immediately after calling this function.
+    /// Even if this function returns `false`, the task may finish on another thread immediately after calling it.
     pub fn is_finished(&self) -> bool {
         self.task.is_finished()
     }

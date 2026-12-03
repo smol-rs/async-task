@@ -115,6 +115,7 @@ fn run_and_join() {
     let (runnable, task) = async_task::spawn(f, s);
 
     assert!(catch_unwind(|| runnable.run()).is_err());
+    assert!(task.is_finished());
     assert_eq!(POLL.load(Ordering::SeqCst), 1);
     assert_eq!(SCHEDULE.load(Ordering::SeqCst), 0);
     assert_eq!(DROP_F.load(Ordering::SeqCst), 1);
@@ -281,11 +282,13 @@ fn cancel_waits_for_panicking_future_to_drop() {
         let (wake, woken) = flume::unbounded();
         let waker = waker_fn(move || wake.send(()).unwrap());
         let mut cx = Context::from_waker(&waker);
+        let finished = task.is_finished();
         let mut cancel = pin!(task.cancel());
         let during_drop = cancel.as_mut().poll(&mut cx);
         step.wait(); // (4)
         assert!(worker.join().is_err());
 
+        assert!(!finished);
         assert_eq!(during_drop, Poll::Pending);
         assert!(woken.try_recv().is_ok());
         assert_eq!(cancel.as_mut().poll(&mut cx), Poll::Ready(None));
