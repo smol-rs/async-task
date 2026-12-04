@@ -186,12 +186,20 @@ fn join_and_cancel() {
     schedule!(s, SCHEDULE, DROP_S);
     let (runnable, task) = async_task::spawn(f, s);
 
+    let multiplier = {
+        if cfg!(miri) {
+            1000
+        } else {
+            100
+        }
+    };
+
     Parallel::new()
         .add(|| {
-            thread::sleep(ms(200));
+            thread::sleep(ms(2 * multiplier));
             drop(runnable);
 
-            thread::sleep(ms(400));
+            thread::sleep(ms(4 * multiplier));
             assert_eq!(POLL.load(Ordering::SeqCst), 0);
             assert_eq!(SCHEDULE.load(Ordering::SeqCst), 0);
             assert_eq!(DROP_F.load(Ordering::SeqCst), 1);
@@ -203,7 +211,7 @@ fn join_and_cancel() {
             assert_eq!(POLL.load(Ordering::SeqCst), 0);
             assert_eq!(SCHEDULE.load(Ordering::SeqCst), 0);
 
-            thread::sleep(ms(200));
+            thread::sleep(ms(2 * multiplier));
             assert_eq!(DROP_F.load(Ordering::SeqCst), 1);
             assert_eq!(DROP_T.load(Ordering::SeqCst), 0);
             assert_eq!(DROP_S.load(Ordering::SeqCst), 1);

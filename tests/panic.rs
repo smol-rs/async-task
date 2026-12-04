@@ -12,11 +12,15 @@ use easy_parallel::Parallel;
 use smol::future;
 use waker_fn::waker_fn;
 
+// yes, this is brittle.
+// TODO: maybe use some event mechanism for synchronization instead
+const TIME_STEP: u64 = if cfg!(miri) { 4000 } else { 200 };
+
 // Creates a future with event counters.
 //
 // Usage: `future!(f, POLL, DROP)`
 //
-// The future `f` sleeps for 200 ms and then panics.
+// The future `f` sleeps for TIME_STEP ms and then panics.
 // When it gets polled, `POLL` is incremented.
 // When it gets dropped, `DROP` is incremented.
 macro_rules! future {
@@ -32,7 +36,7 @@ macro_rules! future {
 
                 fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
                     $poll.fetch_add(1, Ordering::SeqCst);
-                    thread::sleep(ms(400));
+                    thread::sleep(ms(2 * TIME_STEP));
                     panic!()
                 }
             }
@@ -97,7 +101,7 @@ fn cancel_during_run() {
             assert_eq!(DROP_S.load(Ordering::SeqCst), 1);
         })
         .add(|| {
-            thread::sleep(ms(200));
+            thread::sleep(ms(TIME_STEP));
 
             drop(task);
             assert_eq!(POLL.load(Ordering::SeqCst), 1);
@@ -166,18 +170,18 @@ fn join_during_run() {
             assert_eq!(SCHEDULE.load(Ordering::SeqCst), 0);
             assert_eq!(DROP_F.load(Ordering::SeqCst), 1);
 
-            thread::sleep(ms(200));
+            thread::sleep(ms(TIME_STEP));
             assert_eq!(DROP_S.load(Ordering::SeqCst), 1);
         })
         .add(|| {
-            thread::sleep(ms(200));
+            thread::sleep(ms(TIME_STEP));
 
             assert!(catch_unwind(|| future::block_on(task)).is_err());
             assert_eq!(POLL.load(Ordering::SeqCst), 1);
             assert_eq!(SCHEDULE.load(Ordering::SeqCst), 0);
             assert_eq!(DROP_F.load(Ordering::SeqCst), 1);
 
-            thread::sleep(ms(200));
+            thread::sleep(ms(TIME_STEP));
             assert_eq!(DROP_S.load(Ordering::SeqCst), 1);
         })
         .run();
@@ -198,7 +202,7 @@ fn try_join_during_run() {
             assert_eq!(DROP_S.load(Ordering::SeqCst), 1);
         })
         .add(|| {
-            thread::sleep(ms(200));
+            thread::sleep(ms(TIME_STEP));
 
             future::block_on(future::or(&mut task, future::ready(())));
             assert_eq!(POLL.load(Ordering::SeqCst), 1);
@@ -225,7 +229,7 @@ fn detach_during_run() {
             assert_eq!(DROP_S.load(Ordering::SeqCst), 1);
         })
         .add(|| {
-            thread::sleep(ms(200));
+            thread::sleep(ms(TIME_STEP));
 
             task.detach();
             assert_eq!(POLL.load(Ordering::SeqCst), 1);
