@@ -12,11 +12,15 @@ use atomic_waker::AtomicWaker;
 use easy_parallel::Parallel;
 use smol::future;
 
+// yes, this is brittle.
+// TODO: maybe use some event mechanism for synchronization instead
+const TIME_STEP: u64 = if cfg!(miri) { 4000 } else { 200 };
+
 // Creates a future with event counters.
 //
 // Usage: `future!(f, get_waker, POLL, DROP)`
 //
-// The future `f` always sleeps for 200 ms, and panics the second time it is polled.
+// The future `f` always sleeps for TIME_STEP ms, and panics the second time it is polled.
 // When it gets polled, `POLL` is incremented.
 // When it gets dropped, `DROP` is incremented.
 //
@@ -37,7 +41,7 @@ macro_rules! future {
                 fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
                     WAKER.register(cx.waker());
                     $poll.fetch_add(1, Ordering::SeqCst);
-                    thread::sleep(ms(400));
+                    thread::sleep(ms(2 * TIME_STEP));
 
                     if self.0.get() {
                         panic!()
@@ -126,7 +130,7 @@ fn wake_during_run() {
             assert_eq!(chan.len(), 0);
         })
         .add(|| {
-            thread::sleep(ms(200));
+            thread::sleep(ms(TIME_STEP));
 
             waker.wake();
             task.detach();
@@ -136,7 +140,7 @@ fn wake_during_run() {
             assert_eq!(DROP_S.load(Ordering::SeqCst), 0);
             assert_eq!(chan.len(), 0);
 
-            thread::sleep(ms(400));
+            thread::sleep(ms(2 * TIME_STEP));
 
             assert_eq!(POLL.load(Ordering::SeqCst), 2);
             assert_eq!(SCHEDULE.load(Ordering::SeqCst), 1);
@@ -169,7 +173,7 @@ fn cancel_during_run() {
             assert_eq!(chan.len(), 0);
         })
         .add(|| {
-            thread::sleep(ms(200));
+            thread::sleep(ms(TIME_STEP));
 
             drop(task);
             assert_eq!(POLL.load(Ordering::SeqCst), 2);
@@ -178,7 +182,7 @@ fn cancel_during_run() {
             assert_eq!(DROP_S.load(Ordering::SeqCst), 0);
             assert_eq!(chan.len(), 0);
 
-            thread::sleep(ms(400));
+            thread::sleep(ms(2 * TIME_STEP));
 
             assert_eq!(POLL.load(Ordering::SeqCst), 2);
             assert_eq!(SCHEDULE.load(Ordering::SeqCst), 1);
@@ -211,7 +215,7 @@ fn wake_and_cancel_during_run() {
             assert_eq!(chan.len(), 0);
         })
         .add(|| {
-            thread::sleep(ms(200));
+            thread::sleep(ms(TIME_STEP));
 
             waker.wake();
             assert_eq!(POLL.load(Ordering::SeqCst), 2);
@@ -227,7 +231,7 @@ fn wake_and_cancel_during_run() {
             assert_eq!(DROP_S.load(Ordering::SeqCst), 0);
             assert_eq!(chan.len(), 0);
 
-            thread::sleep(ms(400));
+            thread::sleep(ms(2 * TIME_STEP));
 
             assert_eq!(POLL.load(Ordering::SeqCst), 2);
             assert_eq!(SCHEDULE.load(Ordering::SeqCst), 1);
@@ -265,7 +269,7 @@ fn cancel_and_wake_during_run() {
             assert_eq!(chan.len(), 0);
         })
         .add(|| {
-            thread::sleep(ms(200));
+            thread::sleep(ms(TIME_STEP));
 
             drop(task);
             assert_eq!(POLL.load(Ordering::SeqCst), 2);
@@ -281,7 +285,7 @@ fn cancel_and_wake_during_run() {
             assert_eq!(DROP_S.load(Ordering::SeqCst), 0);
             assert_eq!(chan.len(), 0);
 
-            thread::sleep(ms(400));
+            thread::sleep(ms(2 * TIME_STEP));
 
             assert_eq!(POLL.load(Ordering::SeqCst), 2);
             assert_eq!(SCHEDULE.load(Ordering::SeqCst), 1);
