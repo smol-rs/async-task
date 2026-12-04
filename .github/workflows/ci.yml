@@ -90,7 +90,7 @@ jobs:
     steps:
       - uses: taiki-e/checkout-action@v1
       - name: Install Rust
-        run: rustup toolchain install nightly --component miri && rustup default nightly
+        run: rustup toolchain install nightly --component "miri,rust-src" && rustup default nightly
       - run: cargo miri test
         env:
           # -Zmiri-ignore-leaks is needed because we use detached threads in doctests: https://github.com/rust-lang/miri/issues/1371
