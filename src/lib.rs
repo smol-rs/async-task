@@ -4,7 +4,8 @@
 //! state attached to it. The state indicates whether the future is ready for polling, waiting to
 //! be woken up, or completed. Such a stateful future is called a *task*.
 //!
-//! All executors have a queue that holds scheduled tasks:
+//! The caller provides the scheduling policy. In this example, a queue holds
+//! scheduled tasks:
 //!
 //! ```
 //! let (sender, receiver) = flume::unbounded();
